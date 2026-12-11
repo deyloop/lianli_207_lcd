@@ -14,6 +14,10 @@ from Crypto.Cipher import DES
 from Crypto.Util.Padding import pad
 import psutil
 
+from lcd_driver import theme as themes
+from lcd_driver.basalt import BasaltFeed, feed_from_env
+from lcd_driver.basalt_view import create_basalt_png
+
 # ─────────────────────────────────────────────
 #  LOGGING
 # ─────────────────────────────────────────────
@@ -181,10 +185,16 @@ def create_blank_jpeg() -> bytes:
 
 def create_deyloop_image(background_image) -> bytes:
     buf = io.BytesIO()
-    with Image.open(background_image) as img:
-        img = img.resize(size=(1472, 720))
-        img = img.rotate(-90, expand=True)
-        img.save(buf, format='JPEG', quality=95)
+    theme = themes.current()
+    if theme.background is not None:
+        img = theme.background().rotate(-90, expand=True)
+        img.save(buf, format='JPEG', quality=92)
+        log.info(f"Theme {theme.name}: generated background")
+    else:
+        with Image.open(background_image) as img:
+            img = img.convert('RGB').resize(size=(1472, 720))
+            img = img.rotate(-90, expand=True)
+            img.save(buf, format='JPEG', quality=95)
     jpg = buf.getvalue()
     assert len(jpg) <= 512000, f"Image too large: {len(jpg)} bytes"
     log.info(f"Background image loaded: {len(jpg)} bytes")
@@ -196,15 +206,12 @@ def create_stats_png() -> bytes:
     img  = Image.new('RGBA', (canvas_w, canvas_h), color=(0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # ── Fonts ──────────────────────────────────────────────────────────────
-    try:
-        font_large  = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", 48)
-        font_medium = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 32)
-        font_small  = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 24)
-        font_tiny   = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", 18)
-    except IOError:
-        log.warning("DejaVu fonts not found, falling back to default font")
-        font_large = font_medium = font_small = font_tiny = ImageFont.load_default()
+    # ── Theme and fonts ────────────────────────────────────────────────────
+    t = themes.current()
+    font_large  = themes.font(t.sans_bold, 48)
+    font_small  = themes.font(t.sans, 24)
+    font_value  = themes.font(t.mono, 24)
+    font_tiny   = themes.font(t.sans, 18)
 
     # ── Pull stats ──────────────────────────────────────────────────────────
     cpu_percent = psutil.cpu_percent(interval=0.5)
@@ -228,21 +235,25 @@ def create_stats_png() -> bytes:
 
     # ── Helpers ────────────────────────────────────────────────────────────
     def draw_card(x, y, w, h, alpha=150):
-        draw.rounded_rectangle([x, y, x + w, y + h], radius=14, fill=(10, 10, 10, alpha))
+        # classic keeps its per-card alpha; other themes use their own card fill and outline
+        fill = (*t.card[:3], alpha) if t.name == "classic" else t.card
+        outline = t.card_edge if t.card_edge[3] else None
+        draw.rounded_rectangle([x, y, x + w, y + h], radius=t.radius, fill=fill,
+                               outline=outline, width=1)
 
     def draw_bar(x, y, w, label, value_pct, color, text):
         BAR_H     = 36
         LABEL_GAP = 28
-        draw.text((x, y), label, font=font_small, fill=(180, 180, 180, 220))
+        draw.text((x, y), label, font=font_small, fill=(*t.fg_2, 220))
         y += LABEL_GAP
-        draw.rounded_rectangle([x, y, x + w, y + BAR_H], radius=8, fill=(40, 40, 40, 200))
+        draw.rounded_rectangle([x, y, x + w, y + BAR_H], radius=8, fill=(*t.track, 200))
         fill_w = int(w * min(max(value_pct, 0), 100) / 100)
         if fill_w > 0:
             draw.rounded_rectangle([x, y, x + fill_w, y + BAR_H], radius=8, fill=(*color, 230))
-        bbox   = draw.textbbox((0, 0), text, font=font_small)
+        bbox   = draw.textbbox((0, 0), text, font=font_value)
         text_w = bbox[2] - bbox[0]
         draw.text((x + w - text_w - 10, y + (BAR_H - 24) // 2 + 2),
-                  text, font=font_small, fill=(255, 255, 255, 240))
+                  text, font=font_value, fill=(*t.fg, 240))
         return y + BAR_H + 14
 
     def draw_graph(x, y, w, h, series, y_min, y_max, title):
@@ -255,16 +266,17 @@ def create_stats_png() -> bytes:
         gh = h - PAD_TOP - PAD_BOT
 
         draw_card(x, y, w, h, alpha=160)
-        draw.text((gx, y + 3), title, font=font_tiny, fill=(200, 200, 200, 220))
+        draw.text((gx, y + 3), title, font=font_tiny, fill=(*t.fg_2, 220))
 
         y_range = y_max - y_min if y_max != y_min else 1
+        grid = (60, 60, 60) if t.name == "classic" else t.track
         for pct in (0, 25, 50, 75, 100):
             val = y_min + (pct / 100) * y_range
             py  = gy + gh - int((val - y_min) / y_range * gh)
-            draw.line([(gx, py), (gx + gw, py)], fill=(60, 60, 60, 120), width=1)
+            draw.line([(gx, py), (gx + gw, py)], fill=(*grid, 120), width=1)
             label = f"{int(val)}"
             lw    = draw.textbbox((0, 0), label, font=font_tiny)[2]
-            draw.text((gx - lw - 4, py - 9), label, font=font_tiny, fill=(120, 120, 120, 200))
+            draw.text((gx - lw - 4, py - 9), label, font=font_tiny, fill=(*t.fg_3, 200))
 
         for data, color, _ in series:
             pts    = list(data)
@@ -286,7 +298,7 @@ def create_stats_png() -> bytes:
         for _, color, label in reversed(series):
             lw  = draw.textbbox((0, 0), label, font=font_tiny)[2]
             lx -= lw
-            draw.text((lx, y + 3), label, font=font_tiny, fill=(200, 200, 200, 220))
+            draw.text((lx, y + 3), label, font=font_tiny, fill=(*t.fg_2, 220))
             lx -= 16
             draw.rectangle([lx, y + 5, lx + 12, y + 15], fill=(*color, 220))
             lx -= 12
@@ -312,11 +324,11 @@ def create_stats_png() -> bytes:
 
     # ── Title strip ────────────────────────────────────────────────────────
     draw_card(PAD, TITLE_Y, canvas_w - 2*PAD, TITLE_H, alpha=185)
-    draw.text((PAD + 18, TITLE_Y + 10), "deyolith", font=font_large, fill=(255, 255, 255, 245))
+    draw.text((PAD + 18, TITLE_Y + 10), "deyolith", font=font_large, fill=(*t.title, 245))
     ts   = datetime.now().strftime("%H:%M:%S   %d %b %Y")
-    ts_w = draw.textbbox((0, 0), ts, font=font_small)[2]
+    ts_w = draw.textbbox((0, 0), ts, font=font_value)[2]
     draw.text((canvas_w - PAD - ts_w - 18, TITLE_Y + 22), ts,
-              font=font_small, fill=(150, 150, 150, 215))
+              font=font_value, fill=(*t.fg_3, 215))
 
     # ── Left: CPU bars ─────────────────────────────────────────────────────
     draw_card(col1_x, BARS_Y, col1_w, CPU_CARD_H, alpha=150)
@@ -327,10 +339,10 @@ def create_stats_png() -> bytes:
         cpu_text += f"  {cpu_freq.current / 1000:.2f} GHz"
     if cpu["power"] is not None:
         cpu_text += f"  {cpu['power']:.0f} W"
-    y = draw_bar(col1_x + 16, y, col1_w - 32, "CPU USAGE", cpu_percent, (0, 180, 255), cpu_text)
+    y = draw_bar(col1_x + 16, y, col1_w - 32, "CPU USAGE", cpu_percent, t.hot, cpu_text)
 
     if cpu["temp"] is not None:
-        tc = (255, 70, 70) if cpu["temp"] > 80 else (255, 200, 0) if cpu["temp"] > 65 else (0, 210, 110)
+        tc = t.bad if cpu["temp"] > 80 else t.warn if cpu["temp"] > 65 else t.ok
         draw_bar(col1_x + 16, y, col1_w - 32, "CPU TEMP", cpu["temp"], tc, f"{cpu['temp']:.0f} °C")
 
     # ── Right: GPU bars ────────────────────────────────────────────────────
@@ -338,8 +350,8 @@ def create_stats_png() -> bytes:
     y = BARS_Y + 12
 
     y = draw_bar(col2_x + 16, y, col2_w - 32, "GPU USAGE  (RTX 5070 Ti)",
-                 gpu["util"], (255, 140, 0), f"{gpu['util']}%  {gpu['power']:.0f} W")
-    gtc = (255, 70, 70) if gpu["temp"] > 85 else (255, 200, 0) if gpu["temp"] > 70 else (0, 210, 110)
+                 gpu["util"], t.cool, f"{gpu['util']}%  {gpu['power']:.0f} W")
+    gtc = t.bad if gpu["temp"] > 85 else t.warn if gpu["temp"] > 70 else t.ok
     draw_bar(col2_x + 16, y, col2_w - 32, "GPU TEMP",
              gpu["temp"], gtc, f"{gpu['temp']} °C")
 
@@ -347,9 +359,9 @@ def create_stats_png() -> bytes:
     draw_graph(
         x=col1_x, y=GRAPH_Y, w=col1_w, h=GRAPH_H,
         series=[
-            (history["cpu_pct"],  (0, 180, 255), "CPU %"),
-            (history["cpu_temp"], (0, 210, 110),  "Temp °C"),
-            (history["ram_pct"],  (160, 80, 255), "RAM %"),
+            (history["cpu_pct"],  t.hot, "CPU %"),
+            (history["cpu_temp"], t.ok,  "Temp °C"),
+            (history["ram_pct"],  t.third, "RAM %"),
         ],
         y_min=0, y_max=100,
         title="CPU  —  3 min history"
@@ -357,9 +369,9 @@ def create_stats_png() -> bytes:
     draw_graph(
         x=col2_x, y=GRAPH_Y, w=col2_w, h=GRAPH_H,
         series=[
-            (history["gpu_pct"],  (255, 140, 0),  "GPU %"),
-            (history["gpu_temp"], (0, 210, 110),   "Temp °C"),
-            (history["gpu_mem"],  (160, 80, 255),  "VRAM %"),
+            (history["gpu_pct"],  t.cool,  "GPU %"),
+            (history["gpu_temp"], t.ok,   "Temp °C"),
+            (history["gpu_mem"],  t.third,  "VRAM %"),
         ],
         y_min=0, y_max=100,
         title="GPU  —  3 min history"
@@ -368,12 +380,12 @@ def create_stats_png() -> bytes:
     # ── Bottom strip: RAM | GPU Memory ─────────────────────────────────────
     draw_card(col1_x, BOTTOM_Y, col1_w, RAM_NET_H, alpha=150)
     draw_bar(col1_x + 16, BOTTOM_Y + 12, col1_w - 32, "RAM",
-              ram.percent, (160, 80, 255),
+              ram.percent, t.third,
               f"{ram.used / 1e9:.1f} / {ram.total / 1e9:.1f} GB  ({ram.percent:.0f}%)")
 
     draw_card(col2_x, BOTTOM_Y, col2_w, RAM_NET_H, alpha=150)
     gpu_mem_pct = gpu["mem_used"] / gpu["mem_total"] * 100 if gpu["mem_total"] > 0 else 0.0
-    mem_color   = (255, 70, 70) if gpu_mem_pct > 90 else (255, 200, 0) if gpu_mem_pct > 75 else (160, 80, 255)
+    mem_color   = t.bad if gpu_mem_pct > 90 else t.warn if gpu_mem_pct > 75 else t.third
     draw_bar(col2_x + 16, BOTTOM_Y + 12, col2_w - 32, "GPU MEMORY",
               gpu_mem_pct, mem_color,
               f"{gpu['mem_used']:.0f} / {gpu['mem_total']:.0f} MB  ({gpu_mem_pct:.0f}%)")
@@ -415,13 +427,24 @@ def drain_in(ep_in):
         pass
 
 
-def run_stats_loop(push_chunked, ep_in, ep_out, interval: float = 1.0):
+def render_overlay(basalt_feed: BasaltFeed | None) -> bytes:
+    """Basalt mode while a Basalt server has a model loaded (or loading), the system stats otherwise."""
+    snapshot = basalt_feed.latest() if basalt_feed else None
+    live = snapshot.get("live") if snapshot is not None else None
+    state = live.get("state") if isinstance(live, dict) else None
+    if snapshot is not None and state not in (None, "unloaded"):
+        return create_basalt_png(snapshot)
+    return create_stats_png()
+
+
+def run_stats_loop(push_chunked, ep_in, ep_out, interval: float = 1.0,
+                   basalt_feed: BasaltFeed | None = None):
     log.info("Entering live stats loop")
     try:
         while True:
             tick_start = time.time()
             drain_in(ep_in)
-            png_bytes = create_stats_png()
+            png_bytes = render_overlay(basalt_feed)
             push_chunked(build_png_packet(png_bytes), "StatsOverlay")
             elapsed = time.time() - tick_start
             time.sleep(max(0, interval - elapsed))
@@ -437,7 +460,7 @@ def run_stats_loop(push_chunked, ep_in, ep_out, interval: float = 1.0):
 # ─────────────────────────────────────────────
 #  USB COMMUNICATION
 # ─────────────────────────────────────────────
-def push_to_lcd(background_image):
+def push_to_lcd(background_image, basalt_feed: BasaltFeed | None = None):
     dev = usb.core.find(idVendor=VID, idProduct=PID)
     if dev is None:
         log.error("Device not found. Is the Lancool 207 Digital connected?")
@@ -543,7 +566,7 @@ def push_to_lcd(background_image):
     push_chunked(build_jpeg_packet(create_deyloop_image(background_image)), "JPG Background")
     time.sleep(0.2)
 
-    run_stats_loop(push_chunked, ep_in, ep_out, interval=1.0)
+    run_stats_loop(push_chunked, ep_in, ep_out, interval=1.0, basalt_feed=basalt_feed)
 
     log.info("Releasing USB device")
     usb.util.release_interface(dev, 0)
@@ -557,7 +580,7 @@ def main():
     if len(sys.argv) < 2:
         log.error("Usage: lcd-driver <background_image>")
         sys.exit(1)
-    push_to_lcd(sys.argv[1])
+    push_to_lcd(sys.argv[1], basalt_feed=feed_from_env())
 
 if __name__ == "__main__":
     main()

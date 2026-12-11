@@ -39,6 +39,40 @@ sudo ./install.sh /path/to/background.jpg
 lcd-driver <background_image>
 ```
 
+### Themes
+
+Set `LCD_THEME` (in a systemd drop-in, like the Basalt settings below) to pick a look:
+
+- `classic` (default): your background image and the original colours
+- `basalt`: dark hexagonal basalt columns with an ember glow
+- `aurora`: a night sky with teal and violet aurora light
+- `dusk`: a synthwave sunset with a perspective grid
+
+The themes other than `classic` draw their own background, so the image argument is ignored.
+
+### Basalt mode
+
+If you run a [Basalt](https://github.com/jesdga95/basalt) LLM server on the same machine, the screen
+switches to a Basalt view while the server has a model loaded or loading: the model and its state,
+live and best decode/prefill rates with 60 s charts, the expert map, the running or last request,
+the VRAM and RAM split, and the running totals. It goes back to the system stats when the model
+unloads or the server stops.
+
+It is off until the driver knows the server's API key. Set it in a systemd drop-in:
+
+```bash
+sudo systemctl edit lcd-driver
+```
+
+```ini
+[Service]
+Environment=BASALT_URL=http://127.0.0.1:8080
+Environment=BASALT_API_KEY_FILE=/path/to/basalt/api-key
+```
+
+`BASALT_API_KEY` works too, instead of the file. The driver reads `/api/state/stream`, the same feed
+as Basalt's web page.
+
 ### Checking status
 
 ```bash

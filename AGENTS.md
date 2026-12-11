@@ -166,7 +166,9 @@ HISTORY_LEN = 180             # Number of samples (180 * 1s = 3 min)
 .
 ├── lcd_driver/
 │   ├── __init__.py
-│   └── main.py           # Main driver code
+│   ├── main.py           # Main driver code (USB, system stats view, render loop)
+│   ├── basalt.py         # Follows a Basalt server's /api/state/stream (Basalt mode)
+│   └── basalt_view.py    # Renders the Basalt mode overlay
 ├── pyproject.toml        # Project configuration
 ├── README.md
 ├── install.sh            # Installation script (creates venv at /opt/lianli-lcd)
